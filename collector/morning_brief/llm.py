@@ -37,6 +37,7 @@ class Usage:
 
 
 usage = Usage()
+prefer_groq_main = False   # 오후 업데이트: main 등급을 Groq 먼저 (Gemini 하루 한도를 아침 배치 몫으로 남김)
 _last_call: dict[str, float] = {}
 
 
@@ -133,6 +134,14 @@ def generate_json(prompt: str, tier: str = "lite", schema: dict | None = None, t
     cfg = _cfg()
     errors = []
     with httpx.Client() as client:
+        if tier == "main" and prefer_groq_main and os.environ.get("GROQ_API_KEY"):
+            for model in cfg["groq"]:
+                try:
+                    return _groq_generate(client, model, prompt, temperature)
+                except (LLMError, json.JSONDecodeError, httpx.HTTPError) as e:
+                    errors.append(str(e)[:160])
+            print("llm: Groq 실패 → Gemini | " + " | ".join(errors), file=sys.stderr)
+            errors = []
         if os.environ.get("GEMINI_API_KEY"):
             for model in cfg["gemini"][tier]:
                 try:

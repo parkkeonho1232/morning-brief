@@ -172,11 +172,12 @@ def youtube_search(cards: list[dict], d: date) -> dict:
 
 
 def build_cards(conn, d: date, model: str, cfg: dict, start: datetime, end: datetime,
-                limit: int) -> tuple[list[dict], int, int]:
+                limit: int, card_day: date | None = None) -> tuple[list[dict], int, int]:
+    """card_day: 카드를 저장할 날(오후 업데이트는 d가 임시 기준일 D+1이라 오늘을 따로 넘긴다)."""
     cands = sc.candidates(conn, d)
     sc.attach_schedules(conn, cands, d, model)
     sc.attach_videos(conn, cands, start, end, model)
-    sc.base_scores(cands, d)
+    sc.base_scores(cands, d, sc.recent_cards(conn, card_day or d))
     pool = sorted(cands, key=lambda c: c.base_score, reverse=True)[:limit]
     built, failed = [], 0
     for c in pool:
@@ -191,13 +192,32 @@ def build_cards(conn, d: date, model: str, cfg: dict, start: datetime, end: date
     return built, len(cands), failed
 
 
+REPEAT_PENALTY = 0.6      # 최근 카드로 나왔고 큰 전환이 없는 사건의 순위 점수 감점
+NEW_BONUS = 0.3           # 오늘 처음 나온 사건 가산
+MIN_NEW_TOP = 2           # Top 5 중 오늘 처음 나온 사건 최소 수 (후보가 있을 때)
+
+
 def rank(cards: list[dict], cfg: dict) -> tuple[list[dict], list[dict]]:
-    """Top 5 = 중요도 순 상위 5, 더 볼 만한 소재 = 그다음 5."""
+    """Top 5 = 중요도 순 상위 5 (새 사건 최소 2건 보장), 더 볼 만한 소재 = 그다음 5."""
     max_base = max((b["score"]["base"] for b in cards), default=1) or 1
     for b in cards:
-        b["score"]["top"] = round(b["score"]["base"] / max_base + 1.5 * b["score"]["importance"], 3)
+        sig = b.get("signals") or {}
+        top = b["score"]["base"] / max_base + 1.5 * b["score"]["importance"]
+        if sig.get("recent_cards") and not sig.get("strong_change"):
+            top -= REPEAT_PENALTY
+        if sig.get("new_event"):
+            top += NEW_BONUS
+        b["score"]["top"] = round(top, 3)
     ranked = sorted(cards, key=lambda b: b["score"]["top"], reverse=True)
-    return ranked[:5], ranked[5:10]
+    top5 = ranked[:5]
+    is_new = lambda b: bool((b.get("signals") or {}).get("new_event"))
+    spare = [b for b in ranked[5:] if is_new(b)]
+    while sum(map(is_new, top5)) < MIN_NEW_TOP and spare:
+        out = next(b for b in reversed(top5) if not is_new(b))       # 가장 낮은 기존 사건과 맞바꾼다
+        top5[top5.index(out)] = spare.pop(0)
+    top5.sort(key=lambda b: b["score"]["top"], reverse=True)
+    rest = sorted((b for b in ranked if b not in top5), key=lambda b: b["score"]["top"], reverse=True)
+    return top5, rest[:5]
 
 
 def save_cards(conn, d: date, top: list[dict], ext: list[dict], edition: str = "아침"):

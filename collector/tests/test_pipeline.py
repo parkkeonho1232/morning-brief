@@ -105,3 +105,36 @@ def test_update_edition_labels():
     assert slot_label(16) == "16시" and slot_label(17) == "16시"   # 늦게 시작해도 예정 회차 이름
     assert slot_label(20) == "20시" and slot_label(23) == "20시"
     assert max(["아침", "20시", "16시"], key=edition_order) == "20시"
+
+
+def test_rank_prefers_fresh_events():
+    from morning_brief import daily
+    def card(eid, imp, new=False, recent=0, strong=False):
+        return {"event_id": eid, "score": {"base": 10.0, "importance": imp},
+                "signals": {"new_event": new, "recent_cards": recent, "strong_change": strong}}
+    old = [card(i, 0.9, recent=2) for i in range(1, 6)]          # 매일 나오던 큰 사건 5개
+    turn = card(6, 0.9, recent=2, strong=True)                   # 이미 나왔지만 큰 전환
+    new = [card(i, 0.3, new=True) for i in range(7, 10)]         # 오늘 처음 나온 사건 (중요도 낮음)
+    top, ext = daily.rank(old + [turn] + new, {})
+    ids = [b["event_id"] for b in top]
+    assert ids[0] == 6                                            # 큰 전환은 감점 없음
+    assert sum(b["signals"]["new_event"] for b in top) >= 2       # 새 사건 최소 2건
+    assert len(top) == 5 and len(ext) == 4 and not set(ids) & {b["event_id"] for b in ext}
+
+
+def test_facts_split_on_failure(monkeypatch):
+    from morning_brief import llm
+    from morning_brief.pipeline import facts as fx
+    calls = []
+    def fake(prompt, tier="lite", **kw):
+        n = prompt.count('"key"') - 1          # 프롬프트 설명에도 "key"가 한 번 나온다
+        calls.append(n)
+        if n > 1:
+            raise llm.LLMError("groq HTTP 413")
+        return {"events": []}
+    monkeypatch.setattr(llm, "generate_json", fake)
+    evs = [fx.EventInput.__new__(fx.EventInput) for _ in range(3)]
+    for i, e in enumerate(evs):
+        e.key, e.title, e.existing_facts, e.articles, e.event_id = f"E{i}", "t", [], [], 1
+    st = fx.extract(evs)
+    assert calls == [3, 1, 1, 1] and st["failed"] == 0 and st["split"] == 1

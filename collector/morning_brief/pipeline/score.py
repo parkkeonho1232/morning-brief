@@ -11,6 +11,10 @@ import numpy as np
 from .. import llm
 from .normalize import KST
 
+STRONG_CHANGE = {"인정", "반박 자료", "공식 조치"}   # 이미 다룬 사건이라도 다시 올릴 만한 큰 전환
+REPEAT_FACTOR = 0.5        # 최근 3일 안에 카드로 나온 사건(큰 전환 없음)의 기본 점수 배율
+NEW_EVENT_BONUS = 2.0      # 오늘 처음 등장한 사건 가산점
+
 CHANGE_WEIGHT = {"인정": 3.0, "반박 자료": 3.0, "공식 조치": 2.0, "확장": 1.5, "수치 변경": 1.5,
                  "당사자 해명": 1.2, "최초 보도": 1.0}
 
@@ -104,12 +108,29 @@ def attach_videos(conn, cands: list[Candidate], start: datetime, end: datetime, 
                                  "views": r["views"], "sim": round(float(sims[i, j]), 2)})
 
 
-def base_scores(cands: list[Candidate], d: date):
+def recent_cards(conn, upto: date, days: int = 3) -> dict[int, int]:
+    """[upto-days, upto) 동안 카드(아무 회차)로 나온 사건 → 나온 날 수."""
+    rows = conn.execute("""select event_id, count(distinct base_date) as n from card
+                           where event_id is not null and base_date >= %s and base_date < %s group by event_id""",
+                        (upto - timedelta(days=days), upto)).fetchall()
+    return {r["event_id"]: r["n"] for r in rows}
+
+
+def base_scores(cands: list[Candidate], d: date, recent: dict[int, int] | None = None):
+    """recent: 최근 카드로 나온 사건(recent_cards). 같은 큰 사건이 매일 1위를 차지하지 않게 한다."""
+    recent = recent or {}
     for c in cands:
         growth = max(c.n_sources - c.n_sources_prev, 0)
         change = sum(CHANGE_WEIGHT.get(f["change_type"], 1.0) for f in c.facts_today[:5])
         both = c.has_intl and c.has_domestic
         c.signals = {"sources": c.n_sources, "sources_growth": growth, "change_strength": round(change, 1),
-                     "intl_and_domestic": both, "schedules_7d": len(c.schedules), "new_event": c.first_seen_date == d}
-        c.base_score = round(np.log1p(c.n_sources) * 2.0 + np.log1p(growth) + change + (1.5 if both else 0)
-                             + (1.0 if c.schedules else 0), 2)
+                     "intl_and_domestic": both, "schedules_7d": len(c.schedules), "new_event": c.first_seen_date == d,
+                     "recent_cards": recent.get(c.event_id, 0),
+                     "strong_change": any(f["change_type"] in STRONG_CHANGE for f in c.facts_today)}
+        score = (np.log1p(c.n_sources) * 2.0 + np.log1p(growth) + change + (1.5 if both else 0)
+                 + (1.0 if c.schedules else 0))
+        if c.signals["recent_cards"] and not c.signals["strong_change"]:
+            score *= REPEAT_FACTOR
+        if c.signals["new_event"]:
+            score += NEW_EVENT_BONUS
+        c.base_score = round(score, 2)

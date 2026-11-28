@@ -102,17 +102,24 @@ def validate(ev: EventInput, raw: dict) -> dict:
 
 
 def extract(events: list[EventInput], per_call: int = 3) -> dict:
-    stats = {"calls": 0, "facts": 0, "dropped": 0, "failed": 0}
-    for i in range(0, len(events), per_call):
-        chunk = events[i:i + per_call]
+    """사건 per_call개씩 한 번에 요청. 묶음이 실패하면(한도·요청 크기 초과) 하나씩 다시 시도한다."""
+    stats = {"calls": 0, "facts": 0, "dropped": 0, "failed": 0, "split": 0}
+    queue = [events[i:i + per_call] for i in range(0, len(events), per_call)]
+    while queue:
+        chunk = queue.pop(0)
         prompt = PROMPT.format(types=", ".join(CHANGE_TYPES), verif=", ".join(VERIFICATION), maxlen=MAX_FACT_LEN,
                                events=json.dumps([_payload(e) for e in chunk], ensure_ascii=False))
         try:
             result = llm.generate_json(prompt, tier="main")
             stats["calls"] += 1
         except llm.LLMError as e:
-            stats["failed"] += len(chunk)
-            print(f"facts: 실패 {[e.key for e in chunk]} {str(e)[:150]}")
+            if len(chunk) > 1:
+                stats["split"] += 1
+                queue[:0] = [[ev] for ev in chunk]
+                print(f"facts: 묶음 실패 → 하나씩 재시도 {[ev.key for ev in chunk]}")
+                continue
+            stats["failed"] += 1
+            print(f"facts: 실패 {[ev.key for ev in chunk]} {str(e)[:150]}")
             continue
         by_key = {r.get("key"): r for r in (result.get("events") or [])} if isinstance(result, dict) else {}
         for ev in chunk:

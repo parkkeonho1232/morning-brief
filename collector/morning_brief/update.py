@@ -61,13 +61,17 @@ def run(d: date | None = None, send: bool = True) -> int:
         detail["steps"][name] = {**info, "t": round(_time.monotonic() - t0, 1)}
         print(f"update {name}: {json.dumps(info, ensure_ascii=False)}")
 
+    # Gemini 무료 하루 한도는 17시에 초기화된다 → 20시 업데이트가 다음 날 아침 몫을 쓰지 않도록
+    # 오후 업데이트의 사실 추출·카드는 Groq를 먼저 쓴다 (Groq가 실패할 때만 Gemini).
+    llm.prefer_groq_main = True
     with db.connect() as conn:
         log_id = conn.execute("insert into run_log (job, step) values ('update', 'start') returning id").fetchone()["id"]
         conn.commit()
         try:
             model = process(conn, p, start, now, now, cfg, step)
 
-            built, n_cands, failed = build_cards(conn, p, model, cfg, start, now, cfg.get("update_card_candidates", 8))
+            built, n_cands, failed = build_cards(conn, p, model, cfg, start, now, cfg.get("update_card_candidates", 8),
+                                             card_day=d)
             for b in built:
                 b["edition"] = label
             rows = conn.execute(
