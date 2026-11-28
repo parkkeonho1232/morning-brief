@@ -40,9 +40,10 @@ collect:
   interval_min: 60                         # 피드(URL)당 최소 간격. 고빈도 매체는 섹션 피드로 분할 (D14)
   user_agent: "morning-brief-collector/0.1 (+personal editorial tool)"  # 연락처는 .env CONTACT_EMAIL로 덧붙임
 
-delivery:
-  telegram: phase1                         # D7
-  email: phase2
+delivery:                                  # 2026-11-28 PD 결정: 브리핑은 웹 대시보드로 본다 → 발송 끔
+  telegram: false                          # 아침 브리핑·오후 업데이트 알림 (true로 켜면 TELEGRAM_CHAT_ID 전원에게)
+  email: false                             # 아침 브리핑 메일
+  # 실패 경고(배치·수집 실패)는 이 설정과 상관없이 TELEGRAM_ADMIN_CHAT_ID에게만 간다
 
 schedules:
   assembly: api                            # 열린국회정보 OpenAPI

@@ -245,12 +245,16 @@ def make_cards(conn, d: date, model: str, cfg: dict, step) -> tuple[list[dict], 
 
 
 def deliver(d: date, top: list[dict], ext: list[dict], send: bool = True) -> dict:
-    """텔레그램(짧게) + 메일(카드 전체). 한쪽이 실패해도 다른 쪽은 보낸다."""
+    """텔레그램(짧게) + 메일(카드 전체). 한쪽이 실패해도 다른 쪽은 보낸다.
+    ops.yaml delivery.telegram / delivery.email 이 false면 그 채널은 보내지 않는다 (웹으로 본다)."""
     msg = briefing.text(d, top, ext)
+    on = config.ops().get("delivery") or {}
     if not send:
         print(msg)
         return {"telegram": False, "email": False, "chars": len(msg)}
-    out = {"telegram": telegram.send(msg), "email": False, "chars": len(msg)}
+    out = {"telegram": bool(on.get("telegram")) and telegram.send(msg), "email": False, "chars": len(msg)}
+    if not on.get("email"):
+        return out
     try:
         out["email"] = mail.send(d, top, ext)
     except Exception as e:                       # 메일 실패가 배치 전체를 실패시키지 않게

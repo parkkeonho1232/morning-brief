@@ -91,7 +91,7 @@ def run(d: date | None = None, send: bool = True) -> int:
             step("cards", candidates=n_cands, built=len(built), failed=failed, kept=len(top) + len(ext) - len(fresh),
                  fresh=len(fresh), **yt)
 
-            sent = bool(fresh) and send and telegram.send(notice(label, d, fresh))
+            sent = bool(fresh) and send and bool((config.ops().get("delivery") or {}).get("telegram")) and telegram.send(notice(label, d, fresh))
             step("notice", telegram=sent)
             detail["llm"] = {"calls": llm.usage.calls, "fallbacks": llm.usage.fallbacks}
             conn.execute("update run_log set finished_at = now(), ok = true, step = 'notice', detail = %s where id = %s",
