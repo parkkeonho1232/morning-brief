@@ -37,8 +37,15 @@ class Usage:
 
 
 usage = Usage()
-prefer_groq_main = False   # 오후 업데이트: main 등급을 Groq 먼저 (Gemini 하루 한도를 아침 배치 몫으로 남김)
+prefer_groq_main = False   # main 등급을 Groq 먼저
+gemini_main_off = False    # main 등급에서 Gemini를 아예 쓰지 않음 (20시 업데이트: 다음 날 아침과 같은 하루 한도를 씀)
+_exhausted: set[str] = set()   # 이번 실행에서 한도가 다 찬 모델 (긴 대기 429) — 다시 부르지 않는다
 _last_call: dict[str, float] = {}
+
+
+def _mask(text: str) -> str:
+    """공개 Actions 로그용: 조직 ID 가림."""
+    return re.sub(r"org_[A-Za-z0-9]+", "org_…", text)
 
 
 def _cfg() -> dict:
@@ -75,6 +82,8 @@ def _extract_json(text: str):
 
 
 def _gemini_generate(client: httpx.Client, model: str, prompt: str, schema: dict | None, temperature: float):
+    if f"gemini:{model}" in _exhausted:
+        raise LLMError(f"gemini {model} 한도 소진(이번 실행 건너뜀)")
     body = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": {"temperature": temperature, "responseMimeType": "application/json"},
@@ -87,6 +96,10 @@ def _gemini_generate(client: httpx.Client, model: str, prompt: str, schema: dict
                         json=body, timeout=httpx.Timeout(60.0, connect=10.0))
         if r.status_code in (429, 500, 502, 503, 504):
             delay = _retry_delay(r) or (5 * (attempt + 1))
+            if r.status_code == 429 and delay > MAX_WAIT_S:
+                _exhausted.add(f"gemini:{model}")
+                print(f"llm: gemini {model} 하루 한도 소진 — 약 {delay / 3600:.1f}시간 뒤 초기화, 이번 실행에서는 건너뜀",
+                      file=sys.stderr)
             if delay > MAX_WAIT_S or attempt == 2:
                 raise LLMError(f"gemini {model} HTTP {r.status_code} (retry {delay:.0f}s)")
             time.sleep(delay)
@@ -105,6 +118,8 @@ def _gemini_generate(client: httpx.Client, model: str, prompt: str, schema: dict
 
 
 def _groq_generate(client: httpx.Client, model: str, prompt: str, temperature: float):
+    if f"groq:{model}" in _exhausted:
+        raise LLMError(f"groq {model} 한도 소진(이번 실행 건너뜀)")
     for attempt in range(3):
         _pace("groq")
         r = client.post(GROQ, headers={"Authorization": f"Bearer {os.environ['GROQ_API_KEY']}"}, timeout=120, json={
@@ -115,12 +130,21 @@ def _groq_generate(client: httpx.Client, model: str, prompt: str, temperature: f
         if r.status_code in (429, 500, 502, 503):
             delay = float(r.headers.get("retry-after") or 5 * (attempt + 1))
             if delay > MAX_WAIT_S or attempt == 2:
-                raise LLMError(f"groq {model} HTTP {r.status_code}")
+                why = ""
+                if r.status_code == 429:
+                    try:
+                        why = " " + _mask(r.json()["error"]["message"])[:220]
+                    except (ValueError, KeyError, TypeError):
+                        pass
+                    if delay > MAX_WAIT_S or "per day" in why:
+                        _exhausted.add(f"groq:{model}")
+                        print(f"llm: groq {model} 한도 소진 — 이번 실행에서는 건너뜀 |{why}", file=sys.stderr)
+                raise LLMError(f"groq {model} HTTP {r.status_code}{why}")
             time.sleep(delay)
             usage.waits_s += delay
             continue
         if not r.is_success:
-            raise LLMError(f"groq {model} HTTP {r.status_code} {r.text[:200]}")
+            raise LLMError(f"groq {model} HTTP {r.status_code} {_mask(r.text[:200])}")
         usage.add(f"groq:{model}")
         return _extract_json(r.json()["choices"][0]["message"]["content"])
     raise LLMError("unreachable")
@@ -142,7 +166,7 @@ def generate_json(prompt: str, tier: str = "lite", schema: dict | None = None, t
                     errors.append(str(e)[:160])
             print("llm: Groq 실패 → Gemini | " + " | ".join(errors), file=sys.stderr)
             errors = []
-        if os.environ.get("GEMINI_API_KEY"):
+        if os.environ.get("GEMINI_API_KEY") and not (tier == "main" and gemini_main_off):
             for model in cfg["gemini"][tier]:
                 try:
                     return _gemini_generate(client, model, prompt, schema, temperature)
@@ -150,7 +174,7 @@ def generate_json(prompt: str, tier: str = "lite", schema: dict | None = None, t
                     errors.append(str(e)[:160])
         if errors:
             print("llm: Gemini 실패 → 예비 모델 | " + " | ".join(errors), file=sys.stderr)
-        if os.environ.get("GROQ_API_KEY"):
+        if os.environ.get("GROQ_API_KEY") and not (tier == "main" and prefer_groq_main):   # 앞에서 이미 시도함
             usage.fallbacks += 1
             for model in cfg["groq"]:
                 try:

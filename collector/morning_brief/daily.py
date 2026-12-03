@@ -294,7 +294,8 @@ def resend(d: date) -> int:
     return 0 if out["telegram"] or out["email"] else 1
 
 
-def process(conn, base_date: date, start: datetime, end: datetime, now: datetime, cfg: dict, step) -> str:
+def process(conn, base_date: date, start: datetime, end: datetime, now: datetime, cfg: dict, step,
+            fact_limit: int | None = None) -> str:
     """번역 마무리 → 임베딩·묶기 → 사건 연결 → 변화 감지·저장. [start, end) 기사를 base_date 기준으로 다시 계산한다."""
     # ② 번역 마무리 (매시간 수집에서 못 한 것)
     for _ in range(3):
@@ -344,7 +345,7 @@ def process(conn, base_date: date, start: datetime, end: datetime, now: datetime
         key_of_cluster[id(l.cluster)] = item.key
         if l.event_id is not None:
             by_event[l.event_id] = item
-    fstats = fx.extract(inputs)
+    fstats = fx.extract(inputs[:fact_limit] if fact_limit else inputs)   # 큰 사건부터 (LLM 한도 보호)
 
     # 저장
     event_of_input: dict[str, int] = {}

@@ -24,6 +24,7 @@ pipeline:                                  # 묶기·사건 연결 임계값 (bg
   link_low: 0.55                           # [link_low, link_high)는 LLM이 판정
   card_candidates: 15                      # 카드를 만들어 볼 상위 사건 수 (LLM 호출 수)
   update_card_candidates: 8                # 오후 업데이트(16·20시)에서 새로 만들 카드 수 상한 (Gemini 무료 한도 보호)
+  update_fact_events: 24                   # 오후 업데이트는 큰 사건 24개만 사실 추출 (약 8회 호출, 아침 배치 몫 보호 · 2026-12-04)
 
 llm:                                       # 2026-11-15 PD 결정: 무료 등급만. 앞 모델이 실패하면 다음 모델 → Groq
   gemini:

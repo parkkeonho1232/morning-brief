@@ -43,6 +43,7 @@
 ## 예약 실행
 - GitHub `schedule`이 이 저장소에서 발화하지 않아(2026-11-15) **Supabase pg_cron → workflow_dispatch**로 깨운다 (`supabase/migrations/0005_dispatch_cron.sql`, 토큰은 Supabase Vault `github_actions_token`). 워크플로에 `schedule:`을 다시 넣지 말 것(중복 발송).
 - 오후 업데이트 16:00·20:00 KST (`0006_update_cron.sql`, `morning-brief update`): 아침 이후 기사로 오늘 카드를 갱신한다(새 카드 텔레그램 알림은 `ops.yaml delivery.telegram`, 2026-11-28부터 꺼 둠 — 웹으로 본다). 중간 결과(묶음·사실·새 사건)는 **내일 기준일**로 저장해 내일 아침 배치가 reset_day로 지우고 다시 계산한다 — 아침 브리핑의 '어제 대비 변화'를 바꾸지 않기 위함.
+- Gemini 무료 하루 한도는 미국 태평양시 자정(KST 17시, 서머타임엔 16시)에 초기화된다. 그래서 **20시 업데이트와 다음 날 아침 배치는 같은 한도를 나눠 쓴다** → 업데이트는 내일 아침과 같은 한도면 Gemini(main)를 쓰지 않는다(`update.shares_gemini_quota`). 2026-12-03·04 아침 카드 0~1장이 이 때문이었다.
 
 ## GitHub Actions cron 주의
 - cron은 UTC 기준이며 수 분~수십 분 지연될 수 있다 → 일일 배치는 05:30 KST(전날 20:30 UTC)에 시작해 07:30 SLA에 여유를 둔다.

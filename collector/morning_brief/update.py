@@ -13,6 +13,7 @@ import json
 import os
 import time as _time
 from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from . import config, db, llm
 from .daily import build_cards, process, rank, save_cards, window, youtube_search
@@ -30,6 +31,12 @@ def notice(label: str, d, fresh: list[dict]) -> str:
     if url:
         lines += ["", f"대시보드: {url}"]
     return "\n".join(lines)[:4000]
+
+
+def shares_gemini_quota(t: datetime, morning: datetime) -> bool:
+    """t와 다음 아침 배치 시작이 Gemini 하루 한도(미국 태평양시 날짜) 하나를 같이 쓰는가."""
+    pt = ZoneInfo("America/Los_Angeles")
+    return t.astimezone(pt).date() == morning.astimezone(pt).date()
 
 
 def slot_label(hour: int) -> str:
@@ -61,14 +68,18 @@ def run(d: date | None = None, send: bool = True) -> int:
         detail["steps"][name] = {**info, "t": round(_time.monotonic() - t0, 1)}
         print(f"update {name}: {json.dumps(info, ensure_ascii=False)}")
 
-    # Gemini 무료 하루 한도는 17시에 초기화된다 → 20시 업데이트가 다음 날 아침 몫을 쓰지 않도록
-    # 오후 업데이트의 사실 추출·카드는 Groq를 먼저 쓴다 (Groq가 실패할 때만 Gemini).
-    llm.prefer_groq_main = True
+    # Gemini 무료 하루 한도는 미국 태평양시 자정(KST 16~17시)에 초기화된다.
+    # 지금 쓰는 한도가 내일 아침 배치 전에 초기화되면(16시) 남은 몫을 Gemini로 먼저 쓰고,
+    # 내일 아침과 같은 한도라면(20시) Gemini는 아예 쓰지 않는다 — Groq만. (2026-12-04: 20시가 아침 몫을 다 써서 카드 0장)
+    shared = shares_gemini_quota(real_now, window(d + timedelta(days=1))[1])
+    llm.gemini_main_off = shared
+    llm.prefer_groq_main = shared
+    print(f"update: Gemini(main) {'끔 — 내일 아침과 같은 하루 한도' if shared else '사용 — 아침 전에 한도 초기화'}")
     with db.connect() as conn:
         log_id = conn.execute("insert into run_log (job, step) values ('update', 'start') returning id").fetchone()["id"]
         conn.commit()
         try:
-            model = process(conn, p, start, now, now, cfg, step)
+            model = process(conn, p, start, now, now, cfg, step, fact_limit=cfg.get("update_fact_events"))
 
             built, n_cands, failed = build_cards(conn, p, model, cfg, start, now, cfg.get("update_card_candidates", 8),
                                              card_day=d)

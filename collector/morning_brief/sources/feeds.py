@@ -35,7 +35,12 @@ def fetch(client: httpx.Client, source: Source, feed_url: str,
         headers["If-None-Match"] = etag
     if last_modified:
         headers["If-Modified-Since"] = last_modified
-    r = client.get(feed_url, headers=headers)
+    try:
+        r = client.get(feed_url, headers=headers)
+    except httpx.ConnectTimeout:
+        # 연결 자체가 안 된 경우만 한 번 더 (요청이 서버에 닿지 않았으므로 수집 간격 규칙과 무관).
+        # 채널A 사이트맵이 GitHub 미국 러너에서 3번 중 1번꼴로 연결 시간 초과 (2026-12-04)
+        r = client.get(feed_url, headers=headers)
     if r.status_code == 304:
         return FetchResult(304, [], etag, last_modified)
     r.raise_for_status()
